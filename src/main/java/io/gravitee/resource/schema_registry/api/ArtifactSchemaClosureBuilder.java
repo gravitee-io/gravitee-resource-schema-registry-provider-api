@@ -179,17 +179,21 @@ public final class ArtifactSchemaClosureBuilder {
             String key = coordinateKey(groupId, ref.artifactId(), ref.version());
             String name = ref.name() != null && !ref.name().isBlank() ? ref.name() : ref.artifactId();
 
-            if (!visited.add(key)) {
-                // Same coordinate under another name: keep an alias so schemaLocation basename lookup works.
-                return registerDocumentName(name, key, contentByCoordinate.get(key), documentsByName, nameToCoordinate);
-            }
-            if (visited.size() > limits.maxArtifactsInClosure()) {
+            // Closure size if this name is added: the root, every known name (names given to the root included), and this one.
+            int closureSizeWithName = 1 + nameToCoordinate.size() + 1;
+            if (!nameToCoordinate.containsKey(name) && closureSizeWithName > limits.maxArtifactsInClosure()) {
                 return Completable.error(
                     new SchemaClosureLimitExceededException(
-                        "Max artifacts in closure exceeded (" + limits.maxArtifactsInClosure() + ")",
+                        "Max artifacts in closure exceeded (" +
+                        limits.maxArtifactsInClosure() +
+                        "): the root and every distinct document name count toward maxArtifactsInClosure",
                         SchemaClosureLimitExceededException.ClosureLimitKind.ARTIFACTS
                     )
                 );
+            }
+            if (!visited.add(key)) {
+                // Same coordinate under another name: keep an alias so schemaLocation basename lookup works.
+                return registerDocumentName(name, key, contentByCoordinate.get(key), documentsByName, nameToCoordinate);
             }
             return fetchContent(groupId, ref.artifactId(), ref.version())
                 .switchIfEmpty(Maybe.error(new SchemaArtifactNotFoundException("Referenced schema artifact not found: " + key)))
