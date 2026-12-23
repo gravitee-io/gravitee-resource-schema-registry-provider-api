@@ -18,6 +18,9 @@ package io.gravitee.resource.schema_registry.api;
 /**
  * Closure limits for registry-sourced schema packaging.
  * <p>
+ * {@code maxArtifactsInClosure} counts the root once, plus every distinct document name: an artifact
+ * referenced under two names counts twice, and a name referenced again for the same artifact counts once.
+ * <p>
  * Timers (defaults):
  * <ul>
  *   <li>{@code perArtifactFetchTimeoutMs} — max wait for a single /content or /references call (10s)</li>

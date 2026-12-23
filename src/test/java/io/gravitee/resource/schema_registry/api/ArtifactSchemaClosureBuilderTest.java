@@ -18,6 +18,8 @@ package io.gravitee.resource.schema_registry.api;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import io.reactivex.rxjava3.core.Maybe;
@@ -81,18 +83,7 @@ class ArtifactSchemaClosureBuilderTest {
             .thenReturn(Single.just(List.of(new ArtifactReference("g", "child", "1", "Child.xsd"))));
         when(fetcher.fetchReferences("g", "child", "1")).thenReturn(Single.just(List.of()));
 
-        builder
-            .build("g", "root", "1")
-            .test()
-            .assertError(error -> {
-                if (!(error instanceof SchemaClosureLimitExceededException)) {
-                    return false;
-                }
-                return (
-                    ((SchemaClosureLimitExceededException) error).getLimitKind() ==
-                    SchemaClosureLimitExceededException.ClosureLimitKind.ARTIFACTS
-                );
-            });
+        builder.build("g", "root", "1").test().assertError(ArtifactSchemaClosureBuilderTest::isArtifactLimit);
     }
 
     @Test
@@ -217,6 +208,44 @@ class ArtifactSchemaClosureBuilderTest {
     }
 
     @Test
+    void should_count_every_name_of_an_artifact_toward_the_limit() {
+        givenRootReferences(new ArtifactReference("g", "shared", "1", "a.xsd"), new ArtifactReference("g", "shared", "1", "b.xsd"));
+
+        assertThat(builderWithMaxArtifacts(3).build("g", "root", "1").blockingGet().documentsByName()).containsOnlyKeys("a.xsd", "b.xsd");
+        builderWithMaxArtifacts(2).build("g", "root", "1").test().assertError(ArtifactSchemaClosureBuilderTest::isArtifactLimit);
+    }
+
+    @Test
+    void should_count_earlier_names_before_fetching_another_artifact() {
+        givenRootReferences(
+            new ArtifactReference("g", "shared", "1", "a.xsd"),
+            new ArtifactReference("g", "shared", "1", "b.xsd"),
+            new ArtifactReference("g", "other", "1", "c.xsd")
+        );
+
+        builderWithMaxArtifacts(3).build("g", "root", "1").test().assertError(ArtifactSchemaClosureBuilderTest::isArtifactLimit);
+
+        verify(fetcher, never()).fetchContent("g", "other", "1");
+    }
+
+    @Test
+    void should_count_a_name_listed_twice_only_once() {
+        givenRootReferences(new ArtifactReference("g", "shared", "1", "a.xsd"), new ArtifactReference("g", "shared", "1", "a.xsd"));
+
+        assertThat(builderWithMaxArtifacts(2).build("g", "root", "1").blockingGet().documentsByName()).containsOnlyKeys("a.xsd");
+    }
+
+    @Test
+    void should_count_the_name_of_a_reference_back_to_the_root() {
+        givenRootReferences(new ArtifactReference("g", "a", "1", "a.xsd"));
+        when(fetcher.fetchReferences("g", "a", "1")).thenReturn(Single.just(List.of(new ArtifactReference("g", "root", "1", "root.xsd"))));
+
+        assertThat(builderWithMaxArtifacts(3).build("g", "root", "1").blockingGet().documentsByName())
+            .containsOnlyKeys("a.xsd", "root.xsd");
+        builderWithMaxArtifacts(2).build("g", "root", "1").test().assertError(ArtifactSchemaClosureBuilderTest::isArtifactLimit);
+    }
+
+    @Test
     void should_use_length_prefixed_digest_to_avoid_ambiguity() {
         byte[] ambiguousRoot = "<a/>Base.xsd<b/>".getBytes(StandardCharsets.UTF_8);
         byte[] shortRoot = "<a/>".getBytes(StandardCharsets.UTF_8);
@@ -226,5 +255,22 @@ class ArtifactSchemaClosureBuilderTest {
         String digestWithDoc = ArtifactSchemaClosureBuilder.digest(shortRoot, Map.of("Base.xsd", doc));
 
         assertThat(digestNoDocs).isNotEqualTo(digestWithDoc);
+    }
+
+    private void givenRootReferences(ArtifactReference... references) {
+        when(fetcher.fetchContent(anyString(), anyString(), anyString())).thenReturn(Maybe.just("x".getBytes(StandardCharsets.UTF_8)));
+        when(fetcher.fetchReferences(anyString(), anyString(), anyString())).thenReturn(Single.just(List.of()));
+        when(fetcher.fetchReferences("g", "root", "1")).thenReturn(Single.just(List.of(references)));
+    }
+
+    private ArtifactSchemaClosureBuilder builderWithMaxArtifacts(int maxArtifacts) {
+        return new ArtifactSchemaClosureBuilder(fetcher, new ArtifactSchemaClosureLimits(maxArtifacts, 10_000_000L, 10, 10_000L, 60_000L));
+    }
+
+    private static boolean isArtifactLimit(Throwable error) {
+        return (
+            error instanceof SchemaClosureLimitExceededException &&
+            ((SchemaClosureLimitExceededException) error).getLimitKind() == SchemaClosureLimitExceededException.ClosureLimitKind.ARTIFACTS
+        );
     }
 }
